@@ -49,6 +49,14 @@ Merchant earnings collected from customer transactions are tracked through a mul
 ![Payouts and Settlement Analytics](./docs/images/03_payouts_settlement.jpg)
 *Figure 3: Interactive historical settlement canvas with period selection (3M, 6M, 12M), area flows, and scheduled disbursement queues.*
 
+### 3.3 Saved Payout Destinations (Easy Payouts)
+Payout bank details are entered **once** and saved as a payout destination, so later payouts are *pick destination → amount → send* instead of re-typing IBAN/BIC every time:
+- **Rails**: SEPA bank transfer, PayPal Business, Stripe Connect, and SWIFT International — each with its own required fields and arrival-time hint.
+- **Typed-once validation** (`PayoutDestinationValidator`): IBANs are grouped while typing and verified with the ISO 13616 mod-97 checksum (not just a length check), BICs follow ISO 9362, PayPal accounts must be valid e-mail addresses, and Dutch bank names are recognised automatically from the IBAN bank code (ING, ABN AMRO, Rabobank, …).
+- **One default**: exactly one destination is the default and is pre-selected in checkout; the first destination saved becomes the default, deleting the default promotes the most recently used destination, and duplicate rail + account combinations are rejected.
+- **Snapshot history**: each payout stores the destination id/label it was sent through plus the full bank snapshot, so editing or deleting a destination never rewrites past payouts.
+- **Upgrade-friendly**: database v4 adds the `payout_destinations` table via a non-destructive migration, and installs upgrading from v3 get their most recent payout destination seeded as the saved default automatically.
+
 ---
 
 ## 4. OpenSSF Best Practices, Supply Chain & Security
