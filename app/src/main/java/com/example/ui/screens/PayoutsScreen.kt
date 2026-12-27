@@ -21,7 +21,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.example.ui.components.PayoutDashboard
+import com.example.ui.components.PayoutDestinationEditorDialog
+import com.example.ui.components.PayoutDestinationsSection
+import com.example.ui.components.SavedPayoutDestinationOption
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -86,6 +91,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -101,8 +107,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.util.clearFocusOnTap
+import com.example.data.local.PayoutDestinationEntity
 import com.example.data.local.PayoutEntity
 import com.example.data.model.PayoutDestinationType
+import com.example.data.model.PayoutDestinationValidator
 import com.example.data.model.PayoutMetrics
 import com.example.data.model.PayoutStatus
 import com.example.ui.components.Formatters
@@ -128,6 +136,7 @@ fun PayoutsScreen(
     onFilterChange: (String) -> Unit,
     onRequestPayout: (
         amount: Double,
+        destinationId: String,
         destinationType: String,
         destinationBank: String,
         destinationIban: String,
@@ -146,6 +155,19 @@ fun PayoutsScreen(
     connectionInfo: PayoutConnectionInfo = PayoutConnectionInfo(),
     onFixPayoutConnection: () -> Unit = {},
     onTestPayoutConnection: () -> Unit = {},
+    payoutDestinations: List<PayoutDestinationEntity> = emptyList(),
+    onSavePayoutDestination: (
+        existingId: String?,
+        type: PayoutDestinationType,
+        label: String,
+        recipientName: String,
+        bankName: String,
+        account: String,
+        bic: String,
+        makeDefault: Boolean
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onDeletePayoutDestination: (PayoutDestinationEntity) -> Unit = {},
+    onSetDefaultPayoutDestination: (PayoutDestinationEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showRequestSheet by remember { mutableStateOf(false) }
@@ -158,6 +180,10 @@ fun PayoutsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var isAuditingLedger by remember { mutableStateOf(false) }
     var auditScanResult by remember { mutableStateOf<String?>(null) }
+    var showDestinationEditor by remember { mutableStateOf(false) }
+    var destinationToEdit by remember { mutableStateOf<PayoutDestinationEntity?>(null) }
+    var destinationToDelete by remember { mutableStateOf<PayoutDestinationEntity?>(null) }
+    var preselectedDestinationId by remember { mutableStateOf<String?>(null) }
 
     val failedPayouts = remember(payouts) {
         payouts.filter { it.status.equals("FAILED", ignoreCase = true) }
@@ -204,11 +230,38 @@ fun PayoutsScreen(
                 PayoutDashboard(
                     payoutMetrics = payoutMetrics,
                     payouts = payouts,
-                    onRequestPayout = { showRequestSheet = true },
+                    onRequestPayout = {
+                        preselectedDestinationId = null
+                        showRequestSheet = true
+                    },
                     onViewAllPayouts = { onFilterChange("ALL") },
                     onProcessPayout = onProcessPayout,
                     onCompletePayout = onCompletePayout,
-                    onFixPayoutError = onFixPayoutError
+                    onFixPayoutError = onFixPayoutError,
+                    connectionInfo = connectionInfo,
+                    onFixPayoutConnection = onFixPayoutConnection,
+                    onTestPayoutConnection = onTestPayoutConnection
+                )
+            }
+
+            // Saved payout destinations - entered once, then one tap per payout
+            item {
+                PayoutDestinationsSection(
+                    destinations = payoutDestinations,
+                    onAddDestination = {
+                        destinationToEdit = null
+                        showDestinationEditor = true
+                    },
+                    onUseDestination = { destination ->
+                        preselectedDestinationId = destination.id
+                        showRequestSheet = true
+                    },
+                    onEditDestination = { destination ->
+                        destinationToEdit = destination
+                        showDestinationEditor = true
+                    },
+                    onDeleteDestination = { destinationToDelete = it },
+                    onSetDefaultDestination = onSetDefaultPayoutDestination
                 )
             }
 
@@ -590,7 +643,10 @@ fun PayoutsScreen(
                 item {
                     PayoutEmptyState(
                         filter = selectedFilter,
-                        onRequestPayout = { showRequestSheet = true }
+                        onRequestPayout = {
+                            preselectedDestinationId = null
+                            showRequestSheet = true
+                        }
                     )
                 }
             } else {
@@ -612,7 +668,10 @@ fun PayoutsScreen(
 
         // Floating Action Button to Request Instant Payout
         ExtendedFloatingActionButton(
-            onClick = { showRequestSheet = true },
+            onClick = {
+                preselectedDestinationId = null
+                showRequestSheet = true
+            },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(16.dp)
@@ -630,10 +689,68 @@ fun PayoutsScreen(
     if (showRequestSheet) {
         RequestPayoutBottomSheet(
             availableBalance = payoutMetrics.availableBalance,
-            onDismiss = { showRequestSheet = false },
-            onSubmit = { amount, destType, bank, iban, bic, recipient, notes ->
-                onRequestPayout(amount, destType, bank, iban, bic, recipient, notes)
+            destinations = payoutDestinations,
+            initialDestinationId = preselectedDestinationId,
+            onAddDestination = {
+                destinationToEdit = null
+                showDestinationEditor = true
+            },
+            onDismiss = {
                 showRequestSheet = false
+                preselectedDestinationId = null
+            },
+            onSubmit = { amount, destinationId, destType, bank, iban, bic, recipient, notes ->
+                onRequestPayout(amount, destinationId, destType, bank, iban, bic, recipient, notes)
+                showRequestSheet = false
+                preselectedDestinationId = null
+            }
+        )
+    }
+
+    // Add / edit a saved payout destination (also reachable from checkout)
+    if (showDestinationEditor) {
+        PayoutDestinationEditorDialog(
+            existing = destinationToEdit,
+            onDismiss = {
+                showDestinationEditor = false
+                destinationToEdit = null
+            },
+            onSave = { existingId, type, label, recipient, bank, account, bic, makeDefault ->
+                onSavePayoutDestination(existingId, type, label, recipient, bank, account, bic, makeDefault)
+                // When the editor was opened from inside checkout, keep the
+                // sheet open and pre-select the destination just saved.
+                if (showRequestSheet && existingId != null) {
+                    preselectedDestinationId = existingId
+                }
+                showDestinationEditor = false
+                destinationToEdit = null
+            }
+        )
+    }
+
+    // Delete Payout Destination Confirmation
+    destinationToDelete?.let { destination ->
+        AlertDialog(
+            onDismissRequest = { destinationToDelete = null },
+            title = { Text("Delete '${destination.displayLabel}'?") },
+            text = {
+                Text("This payout destination will be removed from your saved accounts. Past payouts sent to it stay unchanged in your ledger.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeletePayoutDestination(destination)
+                        destinationToDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusOverdue)
+                ) {
+                    Text("Delete Destination")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { destinationToDelete = null }) {
+                    Text("Keep Destination")
+                }
             }
         )
     }
@@ -998,7 +1115,13 @@ fun PayoutItemCard(
                             fontSize = 14.sp
                         )
                         Text(
-                            text = "${payout.destinationBank} • ${payout.destinationIban.takeLast(8)}",
+                            text = listOf(
+                                payout.destinationLabel.ifBlank { payout.destinationBank },
+                                PayoutDestinationValidator.maskAccount(
+                                    PayoutDestinationType.fromString(payout.destinationType),
+                                    payout.destinationIban
+                                )
+                            ).filter { it.isNotBlank() }.joinToString(" • "),
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1226,9 +1349,13 @@ fun PayoutEmptyState(
 @Composable
 fun RequestPayoutBottomSheet(
     availableBalance: Double,
+    destinations: List<PayoutDestinationEntity> = emptyList(),
+    initialDestinationId: String? = null,
+    onAddDestination: () -> Unit = {},
     onDismiss: () -> Unit,
     onSubmit: (
         amount: Double,
+        destinationId: String,
         destinationType: String,
         destinationBank: String,
         destinationIban: String,
@@ -1239,17 +1366,33 @@ fun RequestPayoutBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var amountText by remember { mutableStateOf(if (availableBalance > 0) String.format(java.util.Locale.US, "%.2f", availableBalance) else "500.00") }
-    var selectedType by remember { mutableStateOf(PayoutDestinationType.SEPA_BANK) }
-    var bankName by remember { mutableStateOf("ING Bank N.V.") }
-    var iban by remember { mutableStateOf("NL43 INGB 0006 3721 46") }
-    var bic by remember { mutableStateOf("INGBNL2A") }
-    var paypalEmail by remember { mutableStateOf("westerveldjp@gmail.com") }
-    var recipientName by remember { mutableStateOf("Jurgen Paul Westerveld") }
-    var notes by remember { mutableStateOf("Scheduled merchant store balance payout checkout") }
-    var isExpressTransfer by remember { mutableStateOf(false) }
+    var amountText by remember {
+        mutableStateOf(
+            if (availableBalance > 0) String.format(java.util.Locale.US, "%.2f", availableBalance) else "500.00"
+        )
+    }
+    var notes by remember { mutableStateOf("") }
+    var selectedDestinationId by remember { mutableStateOf<String?>(null) }
 
     val sheetFocusManager = LocalFocusManager.current
+
+    // Pre-select the destination to pay: an explicit choice (tapped
+    // destination, dashboard default or just-added) wins, then the saved
+    // default, then the most recently used destination.
+    LaunchedEffect(destinations, initialDestinationId) {
+        val ids = destinations.map { it.id }
+        selectedDestinationId = when {
+            initialDestinationId != null && initialDestinationId in ids -> initialDestinationId
+            selectedDestinationId != null && selectedDestinationId in ids -> selectedDestinationId
+            else -> (destinations.firstOrNull { it.isDefault } ?: destinations.firstOrNull())?.id
+        }
+    }
+    val selectedDestination = destinations.firstOrNull { it.id == selectedDestinationId }
+
+    val parsedAmount = amountText.toDoubleOrNull() ?: 0.0
+    val amountError = amountText.isNotBlank() && parsedAmount <= 0.0
+    val exceedsAvailable = parsedAmount > availableBalance
+    val canSubmit = selectedDestination != null && parsedAmount > 0.0
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1259,6 +1402,7 @@ fun RequestPayoutBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .clearFocusOnTap(sheetFocusManager)
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -1288,44 +1432,103 @@ fun RequestPayoutBottomSheet(
                 }
             }
 
-            // Destination Method Selector Tabs
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    PayoutDestinationType.SEPA_BANK to "🏦 SEPA Bank",
-                    PayoutDestinationType.PAYPAL to "🅿️ PayPal Business",
-                    PayoutDestinationType.STRIPE_CONNECT to "💳 Instant Card"
-                ).forEach { (type, label) ->
-                    val isSel = selectedType == type
+            // Step 1: pick a saved destination (typed once, reused forever)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "1. Where should the money go?",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+
+                if (destinations.isEmpty()) {
                     Surface(
-                        color = if (isSel) OceanBlue.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, if (isSel) OceanBlue else Color.Transparent),
-                        shape = RoundedCornerShape(8.dp),
+                        color = OceanBlue.copy(alpha = 0.07f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, OceanBlue.copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .clickable { selectedType = type }
+                            .fillMaxWidth()
+                            .clickable { onAddDestination() }
+                            .testTag("add_destination_in_checkout")
                     ) {
-                        Text(
-                            text = label,
-                            fontSize = 11.sp,
-                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
-                            color = if (isSel) OceanBlue else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(OceanBlue.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.AccountBalance,
+                                    contentDescription = null,
+                                    tint = OceanBlue,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Add a payout destination",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = OceanBlue
+                                )
+                                Text(
+                                    text = "Bank account or PayPal - add it once, reuse it for every payout",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(Icons.Default.Add, contentDescription = "Add destination", tint = OceanBlue, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                } else {
+                    destinations.forEach { destination ->
+                        SavedPayoutDestinationOption(
+                            destination = destination,
+                            selected = destination.id == selectedDestinationId,
+                            onClick = { selectedDestinationId = destination.id }
                         )
+                    }
+                    TextButton(
+                        onClick = onAddDestination,
+                        modifier = Modifier.testTag("add_destination_checkout_btn")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, tint = OceanBlue, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Add another destination", color = OceanBlue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
 
-            // Amount Input with Quick Preset Chips
+            // Step 2: amount
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "2. How much?",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = { amountText = it },
                     label = { Text("Payout Amount (€)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    isError = amountError,
+                    supportingText = {
+                        Text(
+                            text = when {
+                                amountError -> "Enter an amount above €0.00"
+                                exceedsAvailable && parsedAmount > 0.0 ->
+                                    "${Formatters.formatCurrency(availableBalance)} available now - the rest is auto-cleared from pending invoices when you send"
+                                else -> "No payout fees on any destination"
+                            },
+                            color = if (amountError) StatusOverdue else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp
+                        )
+                    },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1358,101 +1561,59 @@ fun RequestPayoutBottomSheet(
                 }
             }
 
-            // Recipient Entity
-            OutlinedTextField(
-                value = recipientName,
-                onValueChange = { recipientName = it },
-                label = { Text("Beneficiary / Merchant Name") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            // Dynamic Inputs depending on selected payout method
-            if (selectedType == PayoutDestinationType.PAYPAL) {
-                OutlinedTextField(
-                    value = paypalEmail,
-                    onValueChange = { paypalEmail = it },
-                    label = { Text("PayPal Merchant Email") },
-                    supportingText = { Text("Instant settlement to your verified PayPal balance", fontSize = 11.sp, color = OceanBlue) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = bankName,
-                        onValueChange = { bankName = it },
-                        label = { Text("Beneficiary Bank") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = bic,
-                        onValueChange = { bic = it },
-                        label = { Text("BIC / SWIFT") },
-                        singleLine = true,
-                        modifier = Modifier.weight(0.9f)
-                    )
-                }
-
-                OutlinedTextField(
-                    value = iban,
-                    onValueChange = { iban = it },
-                    label = { Text("Settlement IBAN") },
-                    supportingText = { Text("Verified SEPA IBAN for corporate disbursement", fontSize = 11.sp, color = OceanBlue) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
+            // Step 3: optional memo
             OutlinedTextField(
                 value = notes,
                 onValueChange = { notes = it },
-                label = { Text("Memo / Internal Reference") },
+                label = { Text("Memo / internal reference (optional)") },
+                placeholder = { Text("e.g. August settlement") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
 
-            // Settlement Timing Guarantee Notice
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            // Summary so the destination + amount are confirmed at a glance
+            selectedDestination?.let { destination ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Default.Info, contentDescription = null, tint = OceanBlue, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (selectedType == PayoutDestinationType.PAYPAL)
-                            "PayPal Instant Settlement: Funds credited immediately upon clearing approval."
-                        else
-                            "Standard SEPA clearing takes 1 business day. Zero payout processing fees applied.",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Info, contentDescription = null, tint = OceanBlue, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "${Formatters.formatCurrency(parsedAmount)} to ${destination.displayLabel} " +
+                                "(${destination.maskedAccount}) • ${PayoutDestinationValidator.arrivalHint(destination.destinationType)} • No fees",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            val cleanIban = iban.replace("\\s+".toRegex(), "")
-            val isIbanFormatValid = if (selectedType == PayoutDestinationType.PAYPAL) true else cleanIban.length in 15..34
-            val isBicFormatValid = if (selectedType == PayoutDestinationType.PAYPAL) true else bic.trim().length in 8..11
-            val isEmailValid = if (selectedType == PayoutDestinationType.PAYPAL) paypalEmail.contains("@") else true
-            val parsedAmount = amountText.toDoubleOrNull() ?: 0.0
-
             Button(
                 onClick = {
-                    if (parsedAmount > 0 && isIbanFormatValid && isBicFormatValid && isEmailValid) {
-                        val effectiveBank = if (selectedType == PayoutDestinationType.PAYPAL) "PayPal Business" else bankName
-                        val effectiveIban = if (selectedType == PayoutDestinationType.PAYPAL) paypalEmail else iban
-                        val effectiveBic = if (selectedType == PayoutDestinationType.PAYPAL) "PAYPAL" else bic
-                        onSubmit(parsedAmount, selectedType.name, effectiveBank, effectiveIban, effectiveBic, recipientName, notes)
+                    selectedDestination?.let { destination ->
+                        if (parsedAmount > 0.0) {
+                            onSubmit(
+                                parsedAmount,
+                                destination.id,
+                                destination.type,
+                                destination.bankName,
+                                destination.account,
+                                destination.bic,
+                                destination.recipientName,
+                                notes.ifBlank { "Scheduled merchant store balance payout to ${destination.displayLabel}" }
+                            )
+                        }
                     }
                 },
-                enabled = parsedAmount > 0 && isIbanFormatValid && isBicFormatValid && isEmailValid,
+                enabled = canSubmit,
                 colors = ButtonDefaults.buttonColors(containerColor = OceanBlue),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
@@ -1462,7 +1623,14 @@ fun RequestPayoutBottomSheet(
             ) {
                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Confirm & Schedule Payout", fontWeight = FontWeight.Bold)
+                Text(
+                    text = if (selectedDestination != null) {
+                        "Send ${Formatters.formatCurrency(parsedAmount)} to ${selectedDestination.displayLabel}"
+                    } else {
+                        "Add a destination to continue"
+                    },
+                    fontWeight = FontWeight.Bold
+                )
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -1518,10 +1686,18 @@ fun PayoutDetailDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 DetailRow("Total Amount", Formatters.formatCurrency(payout.amount, payout.currency), isBold = true)
+                if (payout.destinationLabel.isNotBlank()) {
+                    DetailRow("Payout Destination", payout.destinationLabel)
+                }
                 DetailRow("Beneficiary", payout.recipientName)
                 DetailRow("Bank", payout.destinationBank)
-                DetailRow("IBAN", payout.destinationIban)
-                DetailRow("BIC/SWIFT", payout.destinationBic)
+                DetailRow(
+                    if (PayoutDestinationType.fromString(payout.destinationType) == PayoutDestinationType.PAYPAL) "PayPal Account" else "IBAN",
+                    payout.destinationIban
+                )
+                if (payout.destinationBic.isNotBlank() && payout.destinationBic != "PAYPAL") {
+                    DetailRow("BIC/SWIFT", payout.destinationBic)
+                }
                 DetailRow("Payment Reference", payout.reference)
                 DetailRow("Created Date", Formatters.formatDate(payout.createdAt))
                 payout.completedAt?.let {
@@ -1653,9 +1829,15 @@ fun EditAndRetryPayoutDialog(
     var bic by remember { mutableStateOf(payout.destinationBic) }
     var notes by remember { mutableStateOf(payout.notes) }
 
-    val cleanIban = iban.replace("\\s+".toRegex(), "")
-    val isIbanValid = cleanIban.length in 15..34
-    val isBicValid = bic.trim().length in 8..11
+    // PayPal payouts store an e-mail address in the IBAN field, so validate
+    // against the rail the payout used instead of assuming a bank account.
+    val isPaypal = PayoutDestinationType.fromString(payout.destinationType) == PayoutDestinationType.PAYPAL
+    val isIbanValid = if (isPaypal) {
+        PayoutDestinationValidator.isValidEmail(iban)
+    } else {
+        PayoutDestinationValidator.isValidIban(iban)
+    }
+    val isBicValid = isPaypal || bic.isBlank() || PayoutDestinationValidator.isValidBic(bic)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1690,45 +1872,55 @@ fun EditAndRetryPayoutDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                OutlinedTextField(
-                    value = bankName,
-                    onValueChange = { bankName = it },
-                    label = { Text("Bank Name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                if (!isPaypal) {
+                    OutlinedTextField(
+                        value = bankName,
+                        onValueChange = { bankName = it },
+                        label = { Text("Bank Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
 
                 OutlinedTextField(
                     value = iban,
                     onValueChange = { iban = it },
-                    label = { Text("Settlement IBAN") },
+                    label = { Text(if (isPaypal) "PayPal E-mail Address" else "Settlement IBAN") },
                     isError = !isIbanValid,
                     supportingText = {
                         if (!isIbanValid) {
-                            Text("IBAN must be 15-34 characters", color = StatusOverdue, fontSize = 10.sp)
+                            Text(
+                                if (isPaypal) "Enter a valid PayPal e-mail address" else "Enter a valid IBAN - checksum failed",
+                                color = StatusOverdue, fontSize = 10.sp
+                            )
                         } else {
-                            Text("SEPA IBAN format valid", color = StatusPaid, fontSize = 10.sp)
+                            Text(
+                                if (isPaypal) "PayPal address verified" else "SEPA IBAN checksum verified",
+                                color = StatusPaid, fontSize = 10.sp
+                            )
                         }
                     },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                OutlinedTextField(
-                    value = bic,
-                    onValueChange = { bic = it.uppercase() },
-                    label = { Text("BIC / SWIFT Code") },
-                    isError = !isBicValid,
-                    supportingText = {
-                        if (!isBicValid) {
-                            Text("BIC must be 8 or 11 characters (e.g. INGBNL2A)", color = StatusOverdue, fontSize = 10.sp)
-                        } else {
-                            Text("BIC length verified", color = StatusPaid, fontSize = 10.sp)
-                        }
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                if (!isPaypal) {
+                    OutlinedTextField(
+                        value = bic,
+                        onValueChange = { bic = it.uppercase() },
+                        label = { Text("BIC / SWIFT Code (optional for SEPA)") },
+                        isError = !isBicValid,
+                        supportingText = {
+                            if (!isBicValid) {
+                                Text("BIC must be 8 or 11 characters (e.g. INGBNL2A)", color = StatusOverdue, fontSize = 10.sp)
+                            } else {
+                                Text("BIC format verified", color = StatusPaid, fontSize = 10.sp)
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
 
                 OutlinedTextField(
                     value = notes,

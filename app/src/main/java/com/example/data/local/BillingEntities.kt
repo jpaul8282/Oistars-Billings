@@ -1,5 +1,6 @@
 package com.example.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -168,12 +169,64 @@ data class PaymentEntity(
     val notes: String = ""
 )
 
+/**
+ * A saved payout destination: entered once, then chosen with one tap for
+ * every following payout instead of re-typing bank/IBAN/BIC each time.
+ *
+ * [account] is the rail-specific identifier - a formatted IBAN for
+ * SEPA/SWIFT/Stripe Connect destinations, or the e-mail address for PayPal.
+ * [label] is the merchant's own friendly name (e.g. "Main ING account").
+ * Exactly one destination is [isDefault]; it is pre-selected in the
+ * payout checkout. [lastUsedAt] keeps recently used destinations first.
+ */
+@Entity(
+    tableName = "payout_destinations",
+    indices = [
+        Index(value = ["type"]),
+        Index(value = ["isDefault"])
+    ]
+)
+data class PayoutDestinationEntity(
+    @PrimaryKey
+    val id: String = "PDST-${(System.currentTimeMillis() % 100000).toString().padStart(5, '0')}",
+    val label: String,
+    val type: String = PayoutDestinationType.SEPA_BANK.name, // SEPA_BANK, SWIFT_INTERNATIONAL, STRIPE_CONNECT, PAYPAL
+    val recipientName: String = "",
+    val bankName: String = "",
+    val account: String = "",
+    val bic: String = "",
+    val isDefault: Boolean = false,
+    val lastUsedAt: Long = 0L,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    val destinationType: PayoutDestinationType
+        get() = PayoutDestinationType.fromString(type)
+
+    /** Friendly name for pickers, falling back to bank/rail when no label was typed. */
+    val displayLabel: String
+        get() = label.ifBlank {
+            PayoutDestinationValidator.suggestedLabel(destinationType, bankName, account)
+        }
+
+    /** Account as shown in lists - never the full IBAN/e-mail. */
+    val maskedAccount: String
+        get() = PayoutDestinationValidator.maskAccount(destinationType, account)
+
+    /** Compact secondary line for destination rows, e.g. "ING Bank N.V. - SEPA Bank Transfer". */
+    val subtitle: String
+        get() = listOf(bankName, destinationType.label)
+            .filter { it.isNotBlank() }
+            .joinToString(" • ")
+}
+
 @Entity(
     tableName = "payouts",
     indices = [
         Index(value = ["status"]),
         Index(value = ["createdAt"]),
-        Index(value = ["destinationIban"])
+        Index(value = ["destinationIban"]),
+        Index(value = ["destinationId"])
     ]
 )
 data class PayoutEntity(
@@ -189,6 +242,14 @@ data class PayoutEntity(
     val destinationIban: String = "NL43 INGB 0006 3721 46",
     val destinationBic: String = "INGBNL2A",
     val recipientName: String = "Oistars International B.V.",
+    // Snapshot of the saved destination this payout was sent through ("" for
+    // legacy/one-off payouts). The bank/IBAN fields above remain the
+    // authoritative payment snapshot, so history stays correct even if the
+    // saved destination is later edited or deleted.
+    @ColumnInfo(defaultValue = "")
+    val destinationId: String = "",
+    @ColumnInfo(defaultValue = "")
+    val destinationLabel: String = "",
     val reference: String = "PAYOUT-${System.currentTimeMillis() % 1000000}",
     val notes: String = "",
     val scheduledDate: Long = System.currentTimeMillis() + (24L * 60 * 60 * 1000),

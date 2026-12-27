@@ -7,6 +7,7 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.ClientEntity
 import com.example.data.local.InvoiceEntity
 import com.example.data.local.PaymentEntity
+import com.example.data.local.PayoutDestinationEntity
 import com.example.data.local.PayoutEntity
 import com.example.data.local.SubscriptionEntity
 import com.example.data.model.BillingInterval
@@ -16,6 +17,8 @@ import com.example.data.model.InvoiceItem
 import com.example.data.model.InvoiceItemSerializer
 import com.example.data.model.InvoiceStatus
 import com.example.data.model.MonthlyRevenueTrend
+import com.example.data.model.PayoutDestinationType
+import com.example.data.model.PayoutDestinationValidator
 import com.example.data.model.PayoutMetrics
 import com.example.data.model.PayoutStatus
 import com.example.data.model.SubscriptionStatus
@@ -71,6 +74,43 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
     private val repository = BillingRepository(database)
 
     init {
+        // One-time upgrade seed: installs from before saved destinations
+        // existed get their most recent payout destination saved for them,
+        // so payouts become one-tap immediately instead of asking the
+        // merchant to re-type bank details they already used.
+        viewModelScope.launch {
+            if (repository.getPayoutDestinationCount() == 0) {
+                val latestPayout = repository.allPayouts.first().maxByOrNull { it.createdAt }
+                val seed = if (latestPayout != null) {
+                    PayoutDestinationEntity(
+                        id = "PDST-DEFAULT",
+                        label = "Main account",
+                        type = latestPayout.destinationType.ifBlank { "SEPA_BANK" },
+                        recipientName = latestPayout.recipientName,
+                        bankName = latestPayout.destinationBank,
+                        account = latestPayout.destinationIban,
+                        bic = latestPayout.destinationBic,
+                        isDefault = true,
+                        lastUsedAt = latestPayout.createdAt,
+                        createdAt = System.currentTimeMillis()
+                    )
+                } else {
+                    val fallback = PayoutEntity(amount = 0.0)
+                    PayoutDestinationEntity(
+                        id = "PDST-DEFAULT",
+                        label = "Main ING account",
+                        type = fallback.destinationType,
+                        recipientName = fallback.recipientName,
+                        bankName = fallback.destinationBank,
+                        account = fallback.destinationIban,
+                        bic = fallback.destinationBic,
+                        isDefault = true
+                    )
+                }
+                repository.seedPayoutDestinationIfAbsent(seed)
+            }
+        }
+
         // Resolve any pre-existing failed payouts on startup so the ledger is cleared
         viewModelScope.launch {
             val failed = repository.allPayouts.first().filter { it.status.equals("FAILED", ignoreCase = true) }
@@ -126,6 +166,14 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
 
     val allPayouts: StateFlow<List<PayoutEntity>> = repository.allPayouts
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allPayoutDestinations: StateFlow<List<PayoutDestinationEntity>> = repository.allPayoutDestinations
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** The destination pre-selected in payout checkout: the saved default, else the most recent. */
+    val defaultPayoutDestination: StateFlow<PayoutDestinationEntity?> = allPayoutDestinations
+        .map { destinations -> destinations.firstOrNull { it.isDefault } ?: destinations.firstOrNull() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     // UI Filter & Search States
     private val _invoiceStatusFilter = MutableStateFlow<String>("ALL") // ALL, PENDING, PAID, OVERDUE, DRAFT
@@ -254,12 +302,25 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
     private val _payoutConnectionOverride = MutableStateFlow<String?>(null)
     private val _lastGatewayPing = MutableStateFlow(System.currentTimeMillis())
 
-    // Real-time Payout Gateway Connection Health State
+    // Real-time Payout Gateway Connection Health State.
+    // Bank/IBAN/BIC/PayPal details are derived from the merchant's saved
+    // default destination, so diagnostics always describe the account a
+    // payout would actually be sent to - never a hard-coded example.
     val payoutConnectionInfo: StateFlow<PayoutConnectionInfo> = combine(
         allPayouts,
+        allPayoutDestinations,
         _payoutConnectionOverride,
         _lastGatewayPing
-    ) { payouts, manualError, pingTime ->
+    ) { payouts, destinations, manualError, pingTime ->
+        val defaultDestination = destinations.firstOrNull { it.isDefault } ?: destinations.firstOrNull()
+        val derivedBankName = defaultDestination?.bankName?.ifBlank { null } ?: "ING Bank N.V."
+        val derivedIbanMasked = defaultDestination
+            ?.takeIf { !PayoutDestinationValidator.usesEmailAccount(it.destinationType) }
+            ?.maskedAccount ?: "NL43 INGB •••• 2146"
+        val derivedBic = defaultDestination?.bic?.ifBlank { null } ?: "INGBNL2A"
+        val derivedPaypalAccount = destinations.firstOrNull { it.destinationType == PayoutDestinationType.PAYPAL }?.account
+            ?: defaultDestination?.takeIf { it.destinationType == PayoutDestinationType.PAYPAL }?.account
+            ?: "westerveldjp@gmail.com"
         val failed = payouts.filter { it.status.equals("FAILED", ignoreCase = true) }
         val hasFailed = failed.isNotEmpty()
         val err = manualError ?: if (hasFailed) {
@@ -275,6 +336,10 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
                 interbankClearingStatus = "Paused (Intermediary Exception)",
                 latencyMs = 124,
                 lastPingTimestamp = pingTime,
+                bankName = derivedBankName,
+                ibanMasked = derivedIbanMasked,
+                bicVerified = derivedBic,
+                paypalAccount = derivedPaypalAccount,
                 hasError = true,
                 errorMessage = err
             )
@@ -287,6 +352,10 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
                 interbankClearingStatus = "Active & Healthy",
                 latencyMs = 18,
                 lastPingTimestamp = pingTime,
+                bankName = derivedBankName,
+                ibanMasked = derivedIbanMasked,
+                bicVerified = derivedBic,
+                paypalAccount = derivedPaypalAccount,
                 hasError = false,
                 errorMessage = null
             )
@@ -671,6 +740,102 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    // --- Actions: Payout destinations ---
+    /**
+     * Saves (or updates, when [existingId] is given) a payout destination.
+     * Values are normalised for storage (IBAN grouped, e-mail lower-cased,
+     * bank name recognised from a Dutch IBAN when left blank) and duplicates
+     * of the same rail + account are rejected with feedback instead.
+     */
+    fun savePayoutDestination(
+        existingId: String?,
+        type: PayoutDestinationType,
+        label: String,
+        recipientName: String,
+        bankName: String,
+        account: String,
+        bic: String,
+        makeDefault: Boolean
+    ) {
+        viewModelScope.launch {
+            val errors = PayoutDestinationValidator.validate(type, label, recipientName, bankName, account, bic)
+            if (errors.isNotEmpty()) {
+                _userFeedbackMessage.value = errors.values.first()
+                return@launch
+            }
+
+            val normalizedAccount = PayoutDestinationValidator.normalizeAccount(type, account)
+            // Accounts are stored space-grouped (IBAN) or lower-cased (e-mail),
+            // so duplicate detection must compare in the stored form.
+            val storedAccount = if (PayoutDestinationValidator.usesEmailAccount(type)) {
+                normalizedAccount
+            } else {
+                PayoutDestinationValidator.formatIban(normalizedAccount)
+            }
+            val duplicate = repository.findPayoutDestinationByAccount(type.name, storedAccount)
+            if (duplicate != null && duplicate.id != existingId) {
+                _userFeedbackMessage.value =
+                    "'${duplicate.displayLabel}' is already saved with this account - pick it instead of adding it twice"
+                return@launch
+            }
+
+            val existing = existingId?.let { repository.getPayoutDestinationById(it) }
+            val resolvedBank = bankName.ifBlank {
+                PayoutDestinationValidator.bankNameFromIban(normalizedAccount)
+                    ?: when (type) {
+                        PayoutDestinationType.PAYPAL -> "PayPal Business"
+                        PayoutDestinationType.STRIPE_CONNECT -> "Stripe Connect"
+                        else -> ""
+                    }
+            }
+            val resolvedBic = when {
+                type == PayoutDestinationType.PAYPAL -> "PAYPAL"
+                bic.isNotBlank() -> bic.trim().uppercase()
+                else -> ""
+            }
+            val friendlyLabel = label.trim().ifBlank {
+                PayoutDestinationValidator.suggestedLabel(type, resolvedBank, normalizedAccount)
+            }
+
+            val destination = PayoutDestinationEntity(
+                // The editor generates the id up-front so checkout can
+                // pre-select the destination that was just saved.
+                id = existing?.id
+                    ?: existingId?.takeIf { it.isNotBlank() }
+                    ?: "PDST-${(System.currentTimeMillis() % 100000).toString().padStart(5, '0')}",
+                label = friendlyLabel,
+                type = type.name,
+                recipientName = recipientName.trim(),
+                bankName = resolvedBank.trim(),
+                account = storedAccount,
+                bic = resolvedBic,
+                isDefault = existing?.isDefault == true,
+                lastUsedAt = existing?.lastUsedAt ?: 0L,
+                createdAt = existing?.createdAt ?: System.currentTimeMillis()
+            )
+            repository.savePayoutDestination(destination, makeDefault)
+            _userFeedbackMessage.value = if (existing == null) {
+                "Payout destination '$friendlyLabel' saved - payouts to it are now one tap"
+            } else {
+                "Payout destination '$friendlyLabel' updated"
+            }
+        }
+    }
+
+    fun setDefaultPayoutDestination(destination: PayoutDestinationEntity) {
+        viewModelScope.launch {
+            repository.setDefaultPayoutDestination(destination)
+            _userFeedbackMessage.value = "'${destination.displayLabel}' is now your default payout destination"
+        }
+    }
+
+    fun deletePayoutDestination(destination: PayoutDestinationEntity) {
+        viewModelScope.launch {
+            repository.deletePayoutDestination(destination)
+            _userFeedbackMessage.value = "Payout destination '${destination.displayLabel}' removed - past payouts are unchanged"
+        }
+    }
+
     // --- Actions: Payouts ---
     fun requestPayout(
         amount: Double,
@@ -679,13 +844,20 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
         destinationIban: String,
         destinationBic: String,
         recipientName: String,
-        notes: String
+        notes: String,
+        destinationId: String = ""
     ) {
         viewModelScope.launch {
             if (amount <= 0.0) {
                 _userFeedbackMessage.value = "Transaction Error: Payout amount must be greater than €0.00"
                 return@launch
             }
+
+            // When a saved destination was picked, its stored details are
+            // authoritative (the picker only displays them), and using it
+            // bumps it up the "recently used" order for next time.
+            val savedDestination = destinationId.takeIf { it.isNotBlank() }
+                ?.let { repository.getPayoutDestinationById(it) }
 
             // Auto-fund from pending receivables if requested amount exceeds current available balance
             val currentAvailable = payoutMetrics.value.availableBalance
@@ -709,6 +881,7 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
             }
 
             val payoutId = "POUT-${(System.currentTimeMillis() % 100000).toString().padStart(5, '0')}"
+            val resolvedType = savedDestination?.type ?: destinationType.ifBlank { "SEPA_BANK" }
             val payout = PayoutEntity(
                 id = payoutId,
                 amount = amount,
@@ -716,11 +889,17 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
                 netAmount = amount,
                 currency = "EUR",
                 status = "SCHEDULED",
-                destinationType = destinationType.ifBlank { "SEPA_BANK" },
-                destinationBank = destinationBank.ifBlank { if (destinationType == "PAYPAL") "PayPal Business" else "ING Bank N.V." },
-                destinationIban = destinationIban.ifBlank { if (destinationType == "PAYPAL") "westerveldjp@gmail.com" else "NL43 INGB 0006 3721 46" },
-                destinationBic = destinationBic.ifBlank { if (destinationType == "PAYPAL") "PAYPAL" else "INGBNL2A" },
-                recipientName = recipientName.ifBlank { "Oistars International B.V." },
+                destinationType = resolvedType,
+                destinationBank = savedDestination?.bankName?.ifBlank { null }
+                    ?: destinationBank.ifBlank { if (resolvedType == "PAYPAL") "PayPal Business" else "ING Bank N.V." },
+                destinationIban = savedDestination?.account?.ifBlank { null }
+                    ?: destinationIban.ifBlank { if (resolvedType == "PAYPAL") "westerveldjp@gmail.com" else "NL43 INGB 0006 3721 46" },
+                destinationBic = savedDestination?.bic?.ifBlank { null }
+                    ?: destinationBic.ifBlank { if (resolvedType == "PAYPAL") "PAYPAL" else "INGBNL2A" },
+                recipientName = savedDestination?.recipientName?.ifBlank { null }
+                    ?: recipientName.ifBlank { "Oistars International B.V." },
+                destinationId = savedDestination?.id ?: "",
+                destinationLabel = savedDestination?.displayLabel ?: "",
                 reference = "PAYOUT-${System.currentTimeMillis() % 1000000}",
                 notes = notes.ifBlank { "Merchant checkout payout transaction" },
                 scheduledDate = System.currentTimeMillis() + (24L * 60 * 60 * 1000),
@@ -728,7 +907,9 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
                 createdAt = System.currentTimeMillis()
             )
             repository.createPayout(payout)
-            _userFeedbackMessage.value = "Payout $payoutId of €${String.format(java.util.Locale.US, "%.2f", amount)} successfully processed & scheduled"
+            savedDestination?.let { repository.touchPayoutDestination(it.id) }
+            val destinationHint = savedDestination?.displayLabel?.let { " to $it" } ?: ""
+            _userFeedbackMessage.value = "Payout $payoutId of €${String.format(java.util.Locale.US, "%.2f", amount)}$destinationHint successfully processed & scheduled"
         }
     }
 
