@@ -181,3 +181,55 @@ interface PayoutDao {
     @Query("UPDATE payouts SET status = :status, completedAt = :completedAt WHERE id = :payoutId")
     suspend fun updatePayoutStatus(payoutId: String, status: String, completedAt: Long?)
 }
+
+@Dao
+interface PayoutDestinationDao {
+    // Default first, then most recently used, then oldest - the order the
+    // picker shows, so the destination the merchant wants is always on top.
+    @Query("SELECT * FROM payout_destinations ORDER BY isDefault DESC, lastUsedAt DESC, createdAt ASC")
+    fun getAllDestinations(): Flow<List<PayoutDestinationEntity>>
+
+    @Query("SELECT * FROM payout_destinations WHERE id = :destinationId LIMIT 1")
+    suspend fun getDestinationById(destinationId: String): PayoutDestinationEntity?
+
+    @Query("SELECT * FROM payout_destinations WHERE isDefault = 1 LIMIT 1")
+    suspend fun getDefaultDestination(): PayoutDestinationEntity?
+
+    @Query("SELECT COUNT(*) FROM payout_destinations")
+    suspend fun getDestinationCount(): Int
+
+    @Query("SELECT * FROM payout_destinations WHERE type = :type AND account = :account LIMIT 1")
+    suspend fun findByTypeAndAccount(type: String, account: String): PayoutDestinationEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDestination(destination: PayoutDestinationEntity)
+
+    // IGNORE variant reserved for one-time seeding, where whichever writer
+    // (fresh-install seed or upgrade seed) runs first wins.
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertDestinationIfAbsent(destination: PayoutDestinationEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDestinations(destinations: List<PayoutDestinationEntity>)
+
+    @Update
+    suspend fun updateDestination(destination: PayoutDestinationEntity)
+
+    @Delete
+    suspend fun deleteDestination(destination: PayoutDestinationEntity)
+
+    @Query("DELETE FROM payout_destinations WHERE id = :destinationId")
+    suspend fun deleteDestinationById(destinationId: String)
+
+    @Query("UPDATE payout_destinations SET isDefault = 0 WHERE isDefault = 1")
+    suspend fun clearDefaultDestination()
+
+    @Query("UPDATE payout_destinations SET isDefault = 1 WHERE id = :destinationId")
+    suspend fun setDefaultDestinationById(destinationId: String)
+
+    @Query("UPDATE payout_destinations SET lastUsedAt = :lastUsedAt WHERE id = :destinationId")
+    suspend fun touchDestinationLastUsed(destinationId: String, lastUsedAt: Long)
+
+    @Query("SELECT * FROM payout_destinations ORDER BY lastUsedAt DESC, createdAt ASC LIMIT 1")
+    suspend fun getMostRelevantDestination(): PayoutDestinationEntity?
+}

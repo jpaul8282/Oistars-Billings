@@ -20,9 +20,10 @@ import kotlinx.coroutines.launch
         InvoiceEntity::class,
         SubscriptionEntity::class,
         PaymentEntity::class,
-        PayoutEntity::class
+        PayoutEntity::class,
+        PayoutDestinationEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -31,6 +32,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun subscriptionDao(): SubscriptionDao
     abstract fun paymentDao(): PaymentDao
     abstract fun payoutDao(): PayoutDao
+    abstract fun payoutDestinationDao(): PayoutDestinationDao
 
     companion object {
         @Volatile
@@ -44,10 +46,45 @@ abstract class AppDatabase : RoomDatabase() {
                     "oistars_billings_database"
                 )
                     .addCallback(DatabaseCallback(scope))
+                    .addMigrations(MIGRATION_3_4)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance
                 instance
+            }
+        }
+
+        /**
+         * v3 -> v4: saved payout destinations.
+         *
+         * Creates the payout_destinations table and adds the destination
+         * snapshot columns to payouts in place, so the existing ledger is
+         * preserved (previously every version bump fell back to a destructive
+         * migration). The first saved destination for upgraded installs is
+         * seeded from the merchant's most recent payout by BillingViewModel.
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `payout_destinations` (" +
+                        "`id` TEXT NOT NULL, " +
+                        "`label` TEXT NOT NULL, " +
+                        "`type` TEXT NOT NULL, " +
+                        "`recipientName` TEXT NOT NULL, " +
+                        "`bankName` TEXT NOT NULL, " +
+                        "`account` TEXT NOT NULL, " +
+                        "`bic` TEXT NOT NULL, " +
+                        "`isDefault` INTEGER NOT NULL, " +
+                        "`lastUsedAt` INTEGER NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL, " +
+                        "`updatedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`id`))"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_payout_destinations_type` ON `payout_destinations` (`type`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_payout_destinations_isDefault` ON `payout_destinations` (`isDefault`)")
+                db.execSQL("ALTER TABLE `payouts` ADD COLUMN `destinationId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `payouts` ADD COLUMN `destinationLabel` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_payouts_destinationId` ON `payouts` (`destinationId`)")
             }
         }
     }
@@ -488,6 +525,27 @@ abstract class AppDatabase : RoomDatabase() {
             )
 
             payoutDao.insertPayouts(listOf(po1, po2, po3))
+
+            // 6. Seed the default payout destination (the account the seeded
+            // payouts already use), so the first payout is a one-tap pick
+            // instead of re-typing bank details. The upgrade path in
+            // BillingViewModel seeds the same fixed id from real payout
+            // history, and insertDestinationIfAbsent makes the two race-safe.
+            database.payoutDestinationDao().insertDestinationIfAbsent(
+                PayoutDestinationEntity(
+                    id = "PDST-DEFAULT",
+                    label = "Main ING account",
+                    type = "SEPA_BANK",
+                    recipientName = "Oistars International B.V.",
+                    bankName = "ING Bank N.V.",
+                    account = "NL43 INGB 0006 3721 46",
+                    bic = "INGBNL2A",
+                    isDefault = true,
+                    lastUsedAt = now - (1 * dayMs),
+                    createdAt = now - (30 * dayMs),
+                    updatedAt = now - (1 * dayMs)
+                )
+            )
         }
     }
 }

@@ -123,6 +123,8 @@ fun MainBillingApp(
     val invoices by viewModel.allInvoices.collectAsStateWithLifecycle()
     val payouts by viewModel.allPayouts.collectAsStateWithLifecycle()
     val payoutMetrics by viewModel.payoutMetrics.collectAsStateWithLifecycle()
+    val payoutDestinations by viewModel.allPayoutDestinations.collectAsStateWithLifecycle()
+    val payoutConnectionInfo by viewModel.payoutConnectionInfo.collectAsStateWithLifecycle()
     val payoutFilter by viewModel.payoutStatusFilter.collectAsStateWithLifecycle()
     val clients by viewModel.allClients.collectAsStateWithLifecycle()
     val subscriptions by viewModel.allSubscriptions.collectAsStateWithLifecycle()
@@ -321,9 +323,18 @@ fun MainBillingApp(
                         payouts = payouts,
                         selectedFilter = payoutFilter,
                         onFilterChange = { viewModel.setPayoutStatusFilter(it) },
-                        onRequestPayout = { amt, destType, bank, iban, bic, recipient, notes ->
-                            viewModel.requestPayout(amt, destType, bank, iban, bic, recipient, notes)
+                        onRequestPayout = { amt, destId, destType, bank, iban, bic, recipient, notes ->
+                            viewModel.requestPayout(amt, destType, bank, iban, bic, recipient, notes, destId)
                         },
+                        connectionInfo = payoutConnectionInfo,
+                        onFixPayoutConnection = { viewModel.fixPayoutConnection() },
+                        onTestPayoutConnection = { viewModel.testPayoutConnection() },
+                        payoutDestinations = payoutDestinations,
+                        onSavePayoutDestination = { existingId, type, label, recipient, bank, account, bic, makeDefault ->
+                            viewModel.savePayoutDestination(existingId, type, label, recipient, bank, account, bic, makeDefault)
+                        },
+                        onDeletePayoutDestination = { viewModel.deletePayoutDestination(it) },
+                        onSetDefaultPayoutDestination = { viewModel.setDefaultPayoutDestination(it) },
                         onProcessPayout = { viewModel.processPayout(it) },
                         onCompletePayout = { viewModel.completePayout(it) },
                         onCancelPayout = { viewModel.cancelPayout(it) },
