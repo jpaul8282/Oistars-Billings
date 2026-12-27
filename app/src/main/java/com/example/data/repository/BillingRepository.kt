@@ -4,6 +4,7 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.ClientEntity
 import com.example.data.local.InvoiceEntity
 import com.example.data.local.PaymentEntity
+import com.example.data.local.PayoutDestinationEntity
 import com.example.data.local.PayoutEntity
 import com.example.data.local.SubscriptionEntity
 import com.example.data.model.InvoiceItem
@@ -20,6 +21,7 @@ class BillingRepository(
     private val subscriptionDao = database.subscriptionDao()
     private val paymentDao = database.paymentDao()
     private val payoutDao = database.payoutDao()
+    private val payoutDestinationDao = database.payoutDestinationDao()
 
     // --- Clients ---
     val allClients: Flow<List<ClientEntity>> = clientDao.getAllClients()
@@ -205,5 +207,80 @@ class BillingRepository(
 
     suspend fun updatePayoutStatus(payoutId: String, status: String, completedAt: Long?) {
         payoutDao.updatePayoutStatus(payoutId, status, completedAt)
+    }
+
+    // --- Payout destinations (saved bank/PayPal accounts) ---
+    val allPayoutDestinations: Flow<List<PayoutDestinationEntity>> =
+        payoutDestinationDao.getAllDestinations()
+
+    suspend fun getPayoutDestinationById(id: String): PayoutDestinationEntity? =
+        payoutDestinationDao.getDestinationById(id)
+
+    suspend fun getDefaultPayoutDestination(): PayoutDestinationEntity? =
+        payoutDestinationDao.getDefaultDestination() ?: payoutDestinationDao.getMostRelevantDestination()
+
+    suspend fun getPayoutDestinationCount(): Int = payoutDestinationDao.getDestinationCount()
+
+    /** Existing destination with the same rail + normalised account, used to block duplicates. */
+    suspend fun findPayoutDestinationByAccount(type: String, account: String): PayoutDestinationEntity? =
+        payoutDestinationDao.findByTypeAndAccount(type, account)
+
+    /**
+     * Inserts or updates a destination while keeping the single-default
+     * invariant: the first destination ever saved, or one saved with
+     * [makeDefault], becomes the default and clears any previous default.
+     * Editing the current default keeps it default.
+     */
+    suspend fun savePayoutDestination(destination: PayoutDestinationEntity, makeDefault: Boolean) {
+        val isFirst = payoutDestinationDao.getDestinationCount() == 0
+        val existing = payoutDestinationDao.getDestinationById(destination.id)
+        val shouldBeDefault = makeDefault || isFirst || (existing?.isDefault == true)
+        if (shouldBeDefault) {
+            payoutDestinationDao.clearDefaultDestination()
+        }
+        val toSave = destination.copy(
+            isDefault = shouldBeDefault,
+            updatedAt = System.currentTimeMillis()
+        )
+        if (existing == null) {
+            payoutDestinationDao.insertDestination(toSave)
+        } else {
+            payoutDestinationDao.updateDestination(toSave)
+        }
+    }
+
+    /**
+     * Deletes a destination. Payout history keeps its own bank/IBAN snapshot,
+     * so deleting never rewrites past payouts. If the deleted destination was
+     * the default, the most recently used remaining one is promoted.
+     */
+    suspend fun deletePayoutDestination(destination: PayoutDestinationEntity) {
+        // Trust the stored row, not the caller's copy, for default promotion.
+        val wasDefault = payoutDestinationDao.getDestinationById(destination.id)?.isDefault
+            ?: destination.isDefault
+        payoutDestinationDao.deleteDestinationById(destination.id)
+        if (wasDefault) {
+            payoutDestinationDao.getMostRelevantDestination()?.let { next ->
+                payoutDestinationDao.setDefaultDestinationById(next.id)
+            }
+        }
+    }
+
+    suspend fun setDefaultPayoutDestination(destination: PayoutDestinationEntity) {
+        payoutDestinationDao.clearDefaultDestination()
+        payoutDestinationDao.setDefaultDestinationById(destination.id)
+    }
+
+    suspend fun touchPayoutDestination(destinationId: String, lastUsedAt: Long = System.currentTimeMillis()) {
+        if (destinationId.isNotBlank()) {
+            payoutDestinationDao.touchDestinationLastUsed(destinationId, lastUsedAt)
+        }
+    }
+
+    /** Seeds the one-time default destination for upgraded installs (race-safe). */
+    suspend fun seedPayoutDestinationIfAbsent(destination: PayoutDestinationEntity) {
+        if (payoutDestinationDao.getDestinationCount() == 0) {
+            payoutDestinationDao.insertDestinationIfAbsent(destination)
+        }
     }
 }
