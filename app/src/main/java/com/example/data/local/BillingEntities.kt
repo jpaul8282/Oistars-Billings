@@ -18,7 +18,7 @@ import com.example.data.model.SubscriptionStatus
 )
 data class ClientEntity(
     @PrimaryKey
-    val id: String = "CLI-${System.currentTimeMillis() % 100000}",
+    val id: String = java.util.UUID.randomUUID().toString(),
     val name: String,
     val contactPerson: String = "",
     val email: String = "",
@@ -43,7 +43,7 @@ data class ClientEntity(
 )
 data class InvoiceEntity(
     @PrimaryKey
-    val id: String = "INV-${(System.currentTimeMillis() % 100000).toString().padStart(5, '0')}",
+    val id: String = java.util.UUID.randomUUID().toString(),
     val clientId: String = "",
     val customerId: String = clientId,
     val clientName: String = "",
@@ -66,7 +66,7 @@ data class InvoiceEntity(
 ) {
     @androidx.room.Ignore
     constructor(
-        id: String = "INV-${(System.currentTimeMillis() % 100000).toString().padStart(5, '0')}",
+        id: String = java.util.UUID.randomUUID().toString(),
         customerId: String,
         amount: Double,
         status: String = InvoiceStatus.PENDING.name,
@@ -129,7 +129,7 @@ typealias Invoice = InvoiceEntity
 )
 data class SubscriptionEntity(
     @PrimaryKey
-    val id: String = "SUB-${System.currentTimeMillis() % 100000}",
+    val id: String = java.util.UUID.randomUUID().toString(),
     val clientId: String,
     val clientName: String,
     val planName: String,
@@ -157,7 +157,7 @@ data class SubscriptionEntity(
 )
 data class PaymentEntity(
     @PrimaryKey
-    val id: String = "PAY-${System.currentTimeMillis() % 100000}",
+    val id: String = java.util.UUID.randomUUID().toString(),
     val invoiceId: String,
     val clientName: String,
     val amount: Double,
@@ -178,18 +178,20 @@ data class PaymentEntity(
 )
 data class PayoutEntity(
     @PrimaryKey
-    val id: String = "POUT-${(System.currentTimeMillis() % 100000).toString().padStart(5, '0')}",
+    val id: String = java.util.UUID.randomUUID().toString(),
     val amount: Double,
     val fee: Double = 0.0,
     val netAmount: Double = amount - fee,
     val currency: String = "EUR",
     val status: String = "SCHEDULED", // SCHEDULED, PROCESSING, PAID, FAILED, CANCELLED
     val destinationType: String = "SEPA_BANK", // SEPA_BANK, SWIFT_INTERNATIONAL, STRIPE_CONNECT, PAYPAL
-    val destinationBank: String = "ING Bank N.V.",
-    val destinationIban: String = "NL43 INGB 0006 3721 46",
-    val destinationBic: String = "INGBNL2A",
-    val recipientName: String = "Oistars International B.V.",
-    val reference: String = "PAYOUT-${System.currentTimeMillis() % 1000000}",
+    // Destination details are intentionally NOT defaulted to a real account.
+    // They must be supplied from the merchant's configured payout profile (see MerchantConfig).
+    val destinationBank: String = "",
+    val destinationIban: String = "",
+    val destinationBic: String = "",
+    val recipientName: String = "",
+    val reference: String = java.util.UUID.randomUUID().toString(),
     val notes: String = "",
     val scheduledDate: Long = System.currentTimeMillis() + (24L * 60 * 60 * 1000),
     val completedAt: Long? = null,

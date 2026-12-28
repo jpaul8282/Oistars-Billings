@@ -1,0 +1,14 @@
+{
+  "name": "oistars-billings-payout-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Minimal payout destination & funding backend for Oistars Billings (integer-cents ledger, strict payout state transitions).",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  }
+}
