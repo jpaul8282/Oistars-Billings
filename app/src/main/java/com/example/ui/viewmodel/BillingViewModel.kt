@@ -71,20 +71,8 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
     private val repository = BillingRepository(database)
 
     init {
-        // Resolve any pre-existing failed payouts on startup so the ledger is cleared
-        viewModelScope.launch {
-            val failed = repository.allPayouts.first().filter { it.status.equals("FAILED", ignoreCase = true) }
-            failed.forEach { p ->
-                val fixed = p.copy(
-                    destinationBank = if (p.destinationBank.isBlank()) "ING Bank N.V." else p.destinationBank,
-                    destinationBic = "INGBNL2A",
-                    status = "PAID",
-                    notes = "Error resolved: Beneficiary BIC corrected to INGBNL2A. Transaction cleared and settled.",
-                    completedAt = System.currentTimeMillis()
-                )
-                repository.updatePayout(fixed)
-            }
-        }
+        // NOTE: Failed payouts are intentionally NOT auto-marked as PAID on startup.
+        // They must remain visible for operator review and explicit re-queue/settlement.
 
         // Monitor payout status transitions to trigger local notifications
         viewModelScope.launch {
@@ -687,28 +675,22 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
 
-            // Auto-fund from pending receivables if requested amount exceeds current available balance
-            val currentAvailable = payoutMetrics.value.availableBalance
-            if (amount > currentAvailable) {
-                val pendingInvoices = repository.allInvoices.first().filter {
-                    it.status == InvoiceStatus.PENDING.name || it.status == InvoiceStatus.OVERDUE.name
-                }
-                var needed = amount - currentAvailable
-                for (inv in pendingInvoices) {
-                    if (needed <= 0.0) break
-                    val payAmt = minOf(inv.balanceDue, needed)
-                    repository.recordPayment(
-                        invoice = inv,
-                        paymentAmount = payAmt,
-                        paymentMethod = "Auto-Cleared for Merchant Settlement",
-                        transactionRef = "CLR-${(System.currentTimeMillis() % 100000).toString().padStart(5, '0')}",
-                        notes = "Auto-settled to fund payout transaction checkout"
-                    )
-                    needed -= payAmt
-                }
+            // Require a destination account instead of falling back to hardcoded credentials.
+            val cleanDestination = destinationIban.trim()
+            if (cleanDestination.isBlank()) {
+                _userFeedbackMessage.value = "Transaction Error: Please provide a payout destination account."
+                return@launch
             }
 
-            val payoutId = "POUT-${(System.currentTimeMillis() % 100000).toString().padStart(5, '0')}"
+            // Enforce real available balance — never fabricate customer payments to fund a payout.
+            val currentAvailable = payoutMetrics.value.availableBalance
+            if (amount > currentAvailable) {
+                _userFeedbackMessage.value =
+                    "Insufficient available balance (€${String.format(java.util.Locale.US, "%.2f", currentAvailable)}) for payout of €${String.format(java.util.Locale.US, "%.2f", amount)}"
+                return@launch
+            }
+
+            val payoutId = "POUT-${java.util.UUID.randomUUID().toString().take(8).uppercase(java.util.Locale.US)}"
             val payout = PayoutEntity(
                 id = payoutId,
                 amount = amount,
@@ -717,18 +699,18 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
                 currency = "EUR",
                 status = "SCHEDULED",
                 destinationType = destinationType.ifBlank { "SEPA_BANK" },
-                destinationBank = destinationBank.ifBlank { if (destinationType == "PAYPAL") "PayPal Business" else "ING Bank N.V." },
-                destinationIban = destinationIban.ifBlank { if (destinationType == "PAYPAL") "westerveldjp@gmail.com" else "NL43 INGB 0006 3721 46" },
-                destinationBic = destinationBic.ifBlank { if (destinationType == "PAYPAL") "PAYPAL" else "INGBNL2A" },
-                recipientName = recipientName.ifBlank { "Oistars International B.V." },
-                reference = "PAYOUT-${System.currentTimeMillis() % 1000000}",
+                destinationBank = destinationBank.ifBlank { if (destinationType == "PAYPAL") "PayPal" else "Bank Transfer" },
+                destinationIban = cleanDestination,
+                destinationBic = destinationBic.trim(),
+                recipientName = recipientName.trim(),
+                reference = "REF-${java.util.UUID.randomUUID().toString().take(8).uppercase(java.util.Locale.US)}",
                 notes = notes.ifBlank { "Merchant checkout payout transaction" },
                 scheduledDate = System.currentTimeMillis() + (24L * 60 * 60 * 1000),
                 completedAt = null,
                 createdAt = System.currentTimeMillis()
             )
             repository.createPayout(payout)
-            _userFeedbackMessage.value = "Payout $payoutId of €${String.format(java.util.Locale.US, "%.2f", amount)} successfully processed & scheduled"
+            _userFeedbackMessage.value = "Payout $payoutId of €${String.format(java.util.Locale.US, "%.2f", amount)} scheduled"
         }
     }
 
@@ -736,20 +718,17 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val all = repository.allPayouts.first()
             val failed = all.filter { it.status.equals("FAILED", ignoreCase = true) }
-            val now = System.currentTimeMillis()
             failed.forEach { p ->
-                val resolved = p.copy(
-                    destinationBank = if (p.destinationBank.isBlank()) "ING Bank N.V." else p.destinationBank,
-                    destinationBic = "INGBNL2A",
-                    status = "PAID",
-                    notes = "Error resolved: Beneficiary BIC corrected to INGBNL2A. Transaction cleared and settled.",
-                    completedAt = now
+                val requeued = p.copy(
+                    status = "SCHEDULED",
+                    notes = "Re-queued for gateway settlement review. Awaiting confirmation.",
+                    scheduledDate = System.currentTimeMillis() + (24L * 60 * 60 * 1000),
+                    completedAt = null
                 )
-                repository.updatePayout(resolved)
-                PayoutNotificationManager.notifyPayoutCompleted(getApplication(), resolved)
+                repository.updatePayout(requeued)
             }
             _userFeedbackMessage.value = if (failed.isNotEmpty()) {
-                "Resolved ${failed.size} failed transaction(s) in checkout. Ledger reconciled."
+                "Re-queued ${failed.size} failed transaction(s) as SCHEDULED. Awaiting settlement confirmation."
             } else {
                 "All checkout and payout transactions are verified and clear."
             }
@@ -763,26 +742,21 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
 
             val all = repository.allPayouts.first()
             val failed = all.filter { it.status.equals("FAILED", ignoreCase = true) }
-            val now = System.currentTimeMillis()
             failed.forEach { p ->
-                val resolved = p.copy(
-                    destinationBank = if (p.destinationBank.isBlank()) "ING Bank N.V." else p.destinationBank,
-                    destinationBic = "INGBNL2A",
-                    status = "PAID",
-                    notes = "Connection error resolved: Gateway handshake re-authenticated and BIC routing cleared.",
-                    completedAt = now
+                val requeued = p.copy(
+                    status = "SCHEDULED",
+                    notes = "Connection restored: Payout re-queued as SCHEDULED pending settlement confirmation.",
+                    scheduledDate = System.currentTimeMillis() + (24L * 60 * 60 * 1000),
+                    completedAt = null
                 )
-                repository.updatePayout(resolved)
-                PayoutNotificationManager.notifyPayoutCompleted(getApplication(), resolved)
+                repository.updatePayout(requeued)
             }
 
-            // Ensure any pending/scheduled payouts have verified routing
-            val scheduled = all.filter { it.status.equals("SCHEDULED", ignoreCase = true) && (it.destinationBic.isBlank() || it.destinationBic == "OLDBIC2A") }
-            scheduled.forEach { p ->
-                repository.updatePayout(p.copy(destinationBic = "INGBNL2A", destinationBank = "ING Bank N.V."))
+            _userFeedbackMessage.value = if (failed.isNotEmpty()) {
+                "Payout connection restored; ${failed.size} failed payout(s) re-queued as SCHEDULED."
+            } else {
+                "Payout connection restored: Endpoints healthy with 0 errors"
             }
-
-            _userFeedbackMessage.value = "Payout connection restored: SEPA Gateway, PayPal & Stripe endpoints connected with 0 errors"
         }
     }
 
@@ -802,17 +776,14 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val target = payout ?: allPayouts.value.firstOrNull { it.status.equals("FAILED", ignoreCase = true) }
             if (target != null) {
-                val now = System.currentTimeMillis()
                 val fixed = target.copy(
-                    destinationBank = if (target.destinationBank.isBlank()) "ING Bank N.V." else target.destinationBank,
-                    destinationBic = "INGBNL2A",
-                    status = "PAID",
-                    notes = "Error resolved: Beneficiary BIC corrected to INGBNL2A. Transaction cleared and settled.",
-                    completedAt = now
+                    status = "SCHEDULED",
+                    notes = "Error acknowledged: Re-queued as SCHEDULED pending settlement confirmation.",
+                    scheduledDate = System.currentTimeMillis() + (24L * 60 * 60 * 1000),
+                    completedAt = null
                 )
                 repository.updatePayout(fixed)
-                PayoutNotificationManager.notifyPayoutCompleted(getApplication(), fixed)
-                _userFeedbackMessage.value = "Payout error resolved for ${target.id}: Settled successfully via SEPA"
+                _userFeedbackMessage.value = "Payout ${target.id} re-queued as SCHEDULED pending settlement confirmation."
             } else {
                 _userFeedbackMessage.value = "All payouts are healthy. No transaction errors found."
             }

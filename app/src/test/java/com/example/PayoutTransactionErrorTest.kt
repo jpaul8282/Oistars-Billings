@@ -132,7 +132,7 @@ class PayoutTransactionErrorTest {
     }
 
     @Test
-    fun `fix payout error and mark as paid settlement`() = runBlocking {
+    fun `fix payout error requeues as scheduled instead of marking paid`() = runBlocking {
         val failed = PayoutEntity(
             id = "POUT-TEST-FIX",
             amount = 350.0,
@@ -141,19 +141,19 @@ class PayoutTransactionErrorTest {
         )
         repository.createPayout(failed)
 
-        val resolved = failed.copy(
+        val requeued = failed.copy(
             destinationBic = "INGBNL2A",
-            status = "PAID",
-            notes = "Error resolved: Intermediary BIC verified with clearing gateway. Settled successfully.",
-            completedAt = System.currentTimeMillis()
+            status = "SCHEDULED",
+            notes = "Error acknowledged: Re-queued as SCHEDULED pending settlement confirmation.",
+            completedAt = null
         )
-        repository.updatePayout(resolved)
+        repository.updatePayout(requeued)
 
         val retrieved = repository.getPayoutById("POUT-TEST-FIX")
         assertNotNull(retrieved)
-        assertEquals("PAID", retrieved?.status)
+        assertEquals("SCHEDULED", retrieved?.status)
         assertEquals("INGBNL2A", retrieved?.destinationBic)
-        assertNotNull(retrieved?.completedAt)
+        assertEquals(null, retrieved?.completedAt)
     }
 
     @Test

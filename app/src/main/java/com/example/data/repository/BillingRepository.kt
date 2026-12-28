@@ -11,6 +11,13 @@ import com.example.data.model.InvoiceItemSerializer
 import com.example.data.model.InvoiceStatus
 import kotlinx.coroutines.flow.Flow
 
+/**
+ * Round a monetary value to 2 decimal places to avoid floating-point drift when
+ * comparing paid vs total amounts. For a production accounting system, prefer
+ * BigDecimal or integer minor-units (cents) end-to-end.
+ */
+private fun round2(value: Double): Double = kotlin.math.round(value * 100.0) / 100.0
+
 class BillingRepository(
     private val database: AppDatabase,
     val invoiceRepository: InvoiceRepository = InvoiceRepository(database)
@@ -62,8 +69,8 @@ class BillingRepository(
         transactionRef: String,
         notes: String
     ) {
-        val newAmountPaid = invoice.amountPaid + paymentAmount
-        val isFullyPaid = newAmountPaid >= invoice.totalAmount - 0.01
+        val newAmountPaid = round2(invoice.amountPaid + paymentAmount)
+        val isFullyPaid = newAmountPaid >= round2(invoice.totalAmount)
         val newStatus = if (isFullyPaid) InvoiceStatus.PAID.name else InvoiceStatus.PENDING.name
         val paidTimestamp = if (isFullyPaid) System.currentTimeMillis() else invoice.paidAt
 
@@ -169,9 +176,13 @@ class BillingRepository(
 
         invoiceDao.insertInvoice(invoice)
 
-        // Advance next billing date
-        val advanceMs = subscription.billingInterval.months * 30L * 24 * 60 * 60 * 1000
-        val updatedSub = subscription.copy(nextBillingDate = subscription.nextBillingDate + advanceMs)
+        // Advance next billing date by the correct number of calendar months
+        // (avoids the 30-day-month approximation, which made ANNUALLY = 360 days).
+        val cal = java.util.Calendar.getInstance().apply {
+            timeInMillis = subscription.nextBillingDate
+            add(java.util.Calendar.MONTH, subscription.billingInterval.months)
+        }
+        val updatedSub = subscription.copy(nextBillingDate = cal.timeInMillis)
         subscriptionDao.updateSubscription(updatedSub)
 
         return invoice
