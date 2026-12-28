@@ -1,5 +1,11 @@
 import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { PayoutLedger } from './ledger.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const INDEX_HTML_PATH = path.join(__dirname, '..', 'public', 'index.html');
 
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -37,6 +43,11 @@ export function createServer(ledger = new PayoutLedger()) {
       const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
       const { pathname, searchParams } = url;
 
+      if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
+        const html = await readFile(INDEX_HTML_PATH, 'utf8');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        return res.end(html);
+      }
       if (req.method === 'GET' && pathname === '/health') {
         return sendJson(res, 200, { status: 'ok', service: 'oistars-payout-server' });
       }
