@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Oistars Billings — Payout &amp; Funding Dashboard</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      padding: 20px 24px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    header h1 { margin: 0; font-size: 1.25rem; }
+    header span { color: var(--muted); font-size: 0.875rem; }
+    main { max-width: 1100px; margin: 0 auto; padding: 24px; display: grid; gap: 20px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .card .label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    .card .value { font-size: 1.5rem; font-weight: 700; margin-top: 6px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+    h2 { margin: 0 0 12px; font-size: 1rem; }
+    form { display: grid; gap: 10px; }
+    input, select, button {
+      width: 100%;
+      padding: 9px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #0f172a;
+      color: var(--text);
+      font-size: 0.9rem;
+    }
+    button {
+      background: var(--accent);
+      color: #0f172a;
+      font-weight: 600;
+      border: none;
+      cursor: pointer;
+    }
+    button:hover { opacity: 0.9; }
+    button.secondary { background: #334155; color: var(--text); }
+    button.danger { background: var(--red); color: #fff; }
+    button.success { background: var(--green); color: #052e16; }
+    button.small { width: auto; padding: 4px 10px; font-size: 0.8rem; }
+    .toast {
+      padding: 10px 14px;
+      border-radius: 6px;
+      font-size: 0.9rem;
+      display: none;
+    }
+    .toast.show { display: block; }
+    .toast.ok { background: #064e3b; color: #a7f3d0; border: 1px solid var(--green); }
+    .toast.err { background: #7f1d1d; color: #fecaca; border: 1px solid var(--red); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .SCHEDULED { background: #1e3a8a; color: #bfdbfe; }
+    .PROCESSING { background: #78350f; color: #fde68a; }
+    .PAID { background: #064e3b; color: #a7f3d0; }
+    .FAILED { background: #7f1d1d; color: #fecaca; }
+    .CANCELLED { background: #334155; color: #cbd5e1; }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .empty { color: var(--muted); font-size: 0.88rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Oistars Billings</h1>
+      <span>Payout Destination &amp; Funding Dashboard</span>
+    </div>
+    <span id="status">Connecting...</span>
+  </header>
+
+  <main>
+    <div id="toast" class="toast"></div>
+
+    <section class="cards">
+      <div class="card"><div class="label">Available Balance</div><div class="value" id="bal-available">€0.00</div></div>
+      <div class="card"><div class="label">Total Funded</div><div class="value" id="bal-funded">€0.00</div></div>
+      <div class="card"><div class="label">Reserved (Scheduled/Processing)</div><div class="value" id="bal-reserved">€0.00</div></div>
+      <div class="card"><div class="label">Paid Out</div><div class="value" id="bal-paid">€0.00</div></div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <h2>1. Add Payout Destination</h2>
+        <form id="dest-form">
+          <select id="dest-type">
+            <option value="SEPA_BANK">SEPA Bank</option>
+            <option value="PAYPAL">PayPal</option>
+            <option value="STRIPE_CONNECT">Stripe Connect</option>
+            <option value="SWIFT_INTERNATIONAL">SWIFT International</option>
+          </select>
+          <input id="dest-label" placeholder="Label (e.g. Primary Business Account)" required />
+          <input id="dest-account" placeholder="IBAN, PayPal email, or acct_..." required />
+          <input id="dest-bic" placeholder="BIC (optional)" />
+          <button type="submit">Add Destination</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>2. Record Funding</h2>
+        <form id="fund-form">
+          <input id="fund-amount" type="number" step="0.01" min="0.01" placeholder="Amount in EUR (e.g. 500.00)" required />
+          <input id="fund-source" placeholder="Source (e.g. BANK_DEPOSIT)" value="BANK_DEPOSIT" />
+          <button type="submit">Add Funds</button>
+        </form>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>3. Request Payout</h2>
+      <form id="payout-form" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); align-items: end;">
+        <select id="payout-dest" required></select>
+        <input id="payout-amount" type="number" step="0.01" min="0.01" placeholder="Amount (EUR)" required />
+        <input id="payout-notes" placeholder="Notes (optional)" />
+        <button type="submit">Schedule Payout</button>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>Destinations</h2>
+      <div id="dest-list" class="empty">No destinations configured yet.</div>
+    </section>
+
+    <section class="card">
+      <h2>Payouts</h2>
+      <div id="payout-list" class="empty">No payouts yet.</div>
+    </section>
+  </main>
+
+  <script>
+    const fmt = (cents) => '€' + (cents / 100).toFixed(2);
+    const toastEl = document.getElementById('toast');
+    let toastTimer;
+    function showToast(msg, ok = true) {
+      toastEl.textContent = msg;
+      toastEl.className = 'toast show ' + (ok ? 'ok' : 'err');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove('show'), 4000);
+    }
+
+    async function api(path, opts) {
+      const res = await fetch(path, {
+        headers: { 'Content-Type': 'application/json' },
+        ...opts,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Request failed');
+      return data;
+    }
+
+    async function refresh() {
+      const [health, bal, dests, payouts] = await Promise.all([
+        api('/health'),
+        api('/api/balance?currency=EUR'),
+        api('/api/destinations'),
+        api('/api/payouts'),
+      ]);
+      document.getElementById('status').textContent = 'API: ' + health.status;
+      document.getElementById('bal-available').textContent = fmt(bal.availableCents);
+      document.getElementById('bal-funded').textContent = fmt(bal.fundedCents);
+      document.getElementById('bal-reserved').textContent = fmt(bal.reservedCents);
+      document.getElementById('bal-paid').textContent = fmt(bal.paidOutCents);
+
+      const sel = document.getElementById('payout-dest');
+      sel.innerHTML = dests.destinations.length
+        ? dests.destinations.map(d => `<option value="${d.id}">${d.label} (${d.type})</option>`).join('')
+        : '<option value="">Add a destination first</option>';
+
+      const destEl = document.getElementById('dest-list');
+      destEl.className = dests.destinations.length ? '' : 'empty';
+      destEl.innerHTML = dests.destinations.length
+        ? `<table><thead><tr><th>ID</th><th>Type</th><th>Label</th><th>Account</th><th>BIC</th></tr></thead><tbody>${
+            dests.destinations.map(d => `<tr><td>${d.id}</td><td>${d.type}</td><td>${d.label}</td><td>${d.account}</td><td>${d.bic || '—'}</td></tr>`).join('')
+          }</tbody></table>`
+        : 'No destinations configured yet.';
+
+      const pEl = document.getElementById('payout-list');
+      pEl.className = payouts.payouts.length ? '' : 'empty';
+      pEl.innerHTML = payouts.payouts.length
+        ? `<table><thead><tr><th>ID</th><th>Destination</th><th>Amount</th><th>Status</th><th>Notes</th><th>Actions</th></tr></thead><tbody>${
+            payouts.payouts.map(p => {
+              let btns = '';
+              if (p.status === 'SCHEDULED') {
+                btns = `<button class="small" onclick="transition('${p.id}','PROCESSING')">Start Processing</button>` +
+                       `<button class="small secondary" onclick="transition('${p.id}','CANCELLED')">Cancel</button>`;
+              } else if (p.status === 'PROCESSING') {
+                btns = `<button class="small success" onclick="transition('${p.id}','PAID')">Mark Paid</button>` +
+                       `<button class="small danger" onclick="transition('${p.id}','FAILED')">Mark Failed</button>`;
+              } else if (p.status === 'FAILED') {
+                btns = `<button class="small" onclick="transition('${p.id}','SCHEDULED')">Re-queue</button>` +
+                       `<button class="small secondary" onclick="transition('${p.id}','CANCELLED')">Cancel</button>`;
+              }
+              return `<tr><td>${p.id}</td><td>${p.destinationId}</td><td>${fmt(p.amountCents)}</td><td><span class="badge ${p.status}">${p.status}</span></td><td>${p.notes || '—'}</td><td class="actions">${btns || '—'}</td></tr>`;
+            }).join('')
+          }</tbody></table>`
+        : 'No payouts yet.';
+    }
+
+    window.transition = async (id, status) => {
+      try {
+        await api(`/api/payouts/${id}/transition`, { method: 'POST', body: JSON.stringify({ status }) });
+        showToast(`Payout ${id} transitioned to ${status}`);
+        refresh();
+      } catch (e) { showToast(e.message, false); }
+    };
+
+    document.getElementById('dest-form').onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await api('/api/destinations', {
+          method: 'POST',
+          body: JSON.stringify({
+            type: document.getElementById('dest-type').value,
+            label: document.getElementById('dest-label').value,
+            account: document.getElementById('dest-account').value,
+            bic: document.getElementById('dest-bic').value,
+          }),
+        });
+        e.target.reset();
+        showToast('Destination added');
+        refresh();
+      } catch (err) { showToast(err.message, false); }
+    };
+
+    document.getElementById('fund-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const amountCents = Math.round(Number(document.getElementById('fund-amount').value) * 100);
+      try {
+        await api('/api/funding', {
+          method: 'POST',
+          body: JSON.stringify({ amountCents, source: document.getElementById('fund-source').value }),
+        });
+        document.getElementById('fund-amount').value = '';
+        showToast('Funding recorded');
+        refresh();
+      } catch (err) { showToast(err.message, false); }
+    };
+
+    document.getElementById('payout-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const amountCents = Math.round(Number(document.getElementById('payout-amount').value) * 100);
+      try {
+        await api('/api/payouts', {
+          method: 'POST',
+          body: JSON.stringify({
+            destinationId: document.getElementById('payout-dest').value,
+            amountCents,
+            notes: document.getElementById('payout-notes').value,
+          }),
+        });
+        document.getElementById('payout-amount').value = '';
+        document.getElementById('payout-notes').value = '';
+        showToast('Payout scheduled');
+        refresh();
+      } catch (err) { showToast(err.message, false); }
+    };
+
+    refresh().catch(err => showToast(err.message, false));
+  </script>
+</body>
+</html>
